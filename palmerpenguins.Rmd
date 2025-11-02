@@ -1,0 +1,957 @@
+---
+title: "Palmer penguins"
+author: "Monika Król, Kinga Głuc"
+date: "2025-01-19"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(tidyverse)
+library(dplyr)
+library(readr)
+library(car)
+library(FSA)
+library(zoo)
+library(lmtest)
+library(ggcorrplot)
+```
+
+Na początku załadujmy i podsumujmy nasze dane.
+```{r}
+penguins <- read.csv("pingwiny.csv", header=T, na.strings=c("","."))
+```
+
+```{r}
+summary(penguins)
+```
+Zauważamy, że w wielu miejscach mamy wpisane character, zatem przekształćmy je tak, żeby były w odpowiednim typie.
+
+```{r}
+penguins <- penguins %>%
+  mutate(
+    studyName = as.factor(studyName),
+    Species = as.factor(Species),
+    Region = as.factor(Region),
+    Island = as.factor(Island),
+    Stage = as.factor(Stage),
+    Individual.ID = as.factor(Individual.ID),
+    Clutch.Completion = as.factor(Clutch.Completion),
+    Sex = as.factor(Sex),
+    
+    Sample.Number = as.numeric(Sample.Number),
+    Culmen.Length..mm. = as.numeric(Culmen.Length..mm.),
+    Culmen.Depth..mm. = as.numeric(Culmen.Depth..mm.),
+    Flipper.Length..mm. = as.numeric(Flipper.Length..mm.),
+    Body.Mass..g. = as.numeric(Body.Mass..g.),
+    Delta.15.N..o.oo. = as.numeric(Delta.15.N..o.oo.),
+    Delta.13.C..o.oo. = as.numeric(Delta.13.C..o.oo.),
+
+    Date.Egg = as.Date(Date.Egg)
+  )
+```
+
+Teraz sprawdzamy, czy wszystko zadziałało tak, jak powinno.
+```{r}
+summary(penguins)
+```
+Zauważamy, że kolumna comments nie jest nam w ogóle potrzebna, więc usuniemy ją. Tak samo kolumma studyname, sample number, date egg, sex oraz individual id nie będzie potrzebna w naszych analizach, więc je pousuwamy.
+
+Dodatkowo zauważamy, że w kolumnach region i stage w każdym wierszu mamy taką samą wartość, więc na ich podstawie nie będziemy mogli wyciągać żadnych ciekawych wniosków, więc je usuwamy.
+
+```{r}
+penguins <- penguins[, !(colnames(penguins) %in% c("Comments","studyName","Sample.Number", "Date.Egg", "Individual.ID","Region","Stage","Sex"))]
+```
+
+Poprawimy estetykę przez zmianę nazw kolumn, aby było nam lepiej patrzeć na dane.
+
+```{r}
+colnames(penguins) <- c("Species", "Island", "Clutch Completion", "Culmen Length [mm]", "Culmen Depth [mm]", "Flipper Length [mm]", "Body Mass [g]", "Delta 15 N", "Delta 13 C")
+```
+
+Dodatkowo skrócimy nazwy gatunków pingwinów, ponieważ nie potrzebujemy ich łacińskich nazw, a znacząco poprawi to estetykę.
+
+```{r}
+levels(penguins$Species)[match("Adelie Penguin (Pygoscelis adeliae)",levels(penguins$Species))] <- "Adelie"
+levels(penguins$Species)[match("Chinstrap penguin (Pygoscelis antarctica)",levels(penguins$Species))] <- "Chinstrap"
+levels(penguins$Species)[match("Gentoo penguin (Pygoscelis papua)",levels(penguins$Species))] <- "Gentoo"
+```
+
+Sprawdzimy teraz ile mamy wierszy, w których nie mamy zrobionych pomiarów.
+```{r}
+na <-sapply(penguins, function(y) sum(length(which(is.na(y)))))
+data.frame(na)
+```
+
+Najpierw zajmiemy się Delta 15 N oraz Delta 13 N, ponieważ jest ich najwięcej. Obliczamy średnią z pozostałych wierszy odpowiednio dla Delta 15 N oraz Delta 13 N i wpisujemy ją w brakujące miejsca.
+```{r}
+penguins[,"Delta 13 C"][is.na(penguins[,"Delta 13 C"])] <- mean(penguins[,"Delta 13 C"], na.rm = TRUE)
+penguins[,"Delta 15 N"][is.na(penguins[,"Delta 15 N"])] <- mean(penguins[,"Delta 15 N"], na.rm = TRUE)
+```
+
+```{r}
+subset(penguins, !complete.cases(penguins))
+```
+
+Zauważamy, że dwa wiersze nie zawierają praktycznie żadnych pomiarów, więc je też usuniemy, ponieważ nic nie wniosą do naszych rozważań.
+
+```{r}
+penguins <- penguins[complete.cases(penguins[c("Culmen Length [mm]", "Culmen Depth [mm]", "Flipper Length [mm]", "Body Mass [g]")]),]
+```
+
+
+```{r}
+summary(penguins)
+```
+
+W ten sposób nasze dane są gotowe do analizy.
+
+
+Zbadamy za pomocą analizy wariancji (o ile założeia są spełnione) lub innych metod nieparametrycznych (gdy założeia nie będą spełnione) odpowiedź na pytanie, czy głębokość dzioba pingwinów różni się w zależności od gatunku.
+
+Do analizy potrzebujemy kolumn Species oraz Culmen Depth [mm].
+
+
+```{r}
+gatunki_dziob <- penguins[, c("Species", "Culmen Depth [mm]")]
+head(gatunki_dziob)
+```
+
+Aby odpowiedzieć na pytanie, czy głębokość dzioba pingwinów różni się w zależności od gatunku, przeprowadzimy jednoczynnikową analizę wariancji. By móc ją przeprowadzić musimy mieć spełnione trzy założenia:
+
+- normalność rozkładu w poszczególnych grupach 
+
+- jednakowe wariancje w poszczególnych grupach
+
+- niezależność obserwacji
+
+Założenie o niezależności obserwacji uznajemy, że zostało spełnione. O to trzeba zadbać na etapie projektowania eksperymentu i zakładamy, że osoba, która się tym zajmowała, zadbała o niezależność obserwacji. 
+
+Teraz sprawdzimy założenie o normalności rozkładu w poszczególnych grupach. W tym celu narysujemy histogramy, wykresy pudełkowe oraz przeprowadzimy test Shapiro-Wilka. 
+
+
+Na początku narysujmy wykresy pudełkowe dla każdej z grup.
+
+```{r}
+ggplot(gatunki_dziob, aes(x=factor(Species), y=`Culmen Depth [mm]`)) + 
+ geom_boxplot() + 
+ labs(title="Wykres pudełkowy głębokości dzioba w zależności od gatunku", x='Gatunek', y='Głębokość dzioba [mm]')+
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+
+Dla gatunku Adelie widzimy, że wykres jest raczej symetryczny. Mediana znajduje się powyżej środka pudełka. Wykres jest lekko skośny w lewo. Dodatkowo górny wąs jest trochę dłuższy od dolnego. Mamy jedną górną wartość odstającą.
+
+Dla gatunku Chinstrap zauważamy, że wykres jest raczej symetryczny. Mediana znajduje się blisko środka pudełka. Dodatkowo górny wąs jest trochę dłuższy od dolnego.
+
+Dla gatunku Gentoo widzimy, że wykres jest raczej symetryczny. Mediana znajduje się blisko środka pudełka. Górny wąs jest trochę dłuższy niż dolny.
+
+Pomimo tego, że wykresy nie są do końca symetryczne, to wydaje się jakbyśmy mieli do czynienia z rozkładem normalnym.
+
+Aby się upewnić, narysujmy histogramy.
+
+```{r}
+ggplot(gatunki_dziob, aes(x=`Culmen Depth [mm]`)) + 
+  geom_histogram(binwidth=0.75, fill="hotpink") +
+  labs(title="Histogramy głębokości dzioba dla każdego gatunku",x="Głębokość dzioba [mm]",y="Liczba obserwacji") +
+  facet_wrap(~ Species)+
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+
+Dla gatunku Adelie można powiedzieć, że rozkład jest symetryczny względem średniej. Jest lekko skośny w lewo. Dodatkowo, ma kształt dzwonu i raczej nie ma obserwacji odstających.
+
+Dla gatunku Chinstrap rozkład jest symetryczny względem średniej. Wykres ma kształt dzwonu. Nie mamy obserwacji odstających.
+
+Dla gatunku Gentoo zauważamy, że rozkład nie jest symetryczny względem średniej. Wykres rozkładu nie ma kształtu dzwonu. Nie mamy odstających obserwacji. Rozkład ten ma długi ogon po prawej stronie.
+
+Wszystkie te wnioski na podstawie histogramów sugerują nam rozkład normalny dla gatunków Adelie i Chinstrap.
+
+Aby się ostatecznie upewnić, przeprowadźmy test Shapiro-Wilka dla każdej z grup. (H0: Próba pochodzi z populacji o rozkładzie normalnym, H1: Próba nie pochodzi z populacji o rozkładzie normalnym)
+
+```{r}
+shapiro.test(gatunki_dziob$`Culmen Depth [mm]`[gatunki_dziob$Species == "Adelie"])
+shapiro.test(gatunki_dziob$`Culmen Depth [mm]`[gatunki_dziob$Species == "Chinstrap"])
+shapiro.test(gatunki_dziob$`Culmen Depth [mm]`[gatunki_dziob$Species == "Gentoo"])
+```
+Dla gatunku Gentoo p-value jest mniejsze niż poziom istotności (alfa=0.05), więc w tym przypadku możemy odrzucić H0 i przyjąć hipotezę H1, czyli próba nie pochodzi z populacji o rozkładzie normalnym.
+
+Ponieważ dla pozostałych gatunków wartość p-value wyszła większa niż poziom istotności alfa=0.05, więc nie mamy podstaw do odrzucenia hipotezy zerowej. Co za tym idzie, nie mamy podstaw do stwierdzenia, że rozkłady dla gatunków Adelie i Chinstrap nie są normalne.
+
+Zatem, na mocy wykresów pudełkowych, histogramów oraz testów Shapiro-Wilka zakładany, że założenie o normalności rozkładów dla gatunków Adelie i Chinstrap zostało spełnione.
+
+Na końcu sprawdzimy, czy spełnione zostało założenie o jednakowych wariancjach w poszczególnych grupach. Na początku zobaczymy jak wyglądają wykresy punktowe, a następnie przeprowadzimy test Barletta.
+
+Najpierw przyjrzymy się wykresom punktowym.
+```{r}
+ggplot(gatunki_dziob, aes(x=factor(Species), y=`Culmen Depth [mm]`)) + 
+  geom_point(aes(color=factor(Species)), position='jitter') + 
+  stat_summary(fun = "mean", geom = "crossbar", width = 0.5) +
+  labs(title='Wykres punktowy głębokości dzioba z podziałem na gatunki',x='Gatunek',y='Głębokość dzioba') + 
+  theme(legend.position='none',plot.title = element_text(hjust = 0.5))
+```
+
+Czarnymi poziomymi kreskami oznaczyliśmy średnią. Patrzymy na rozrzut punktów wokół średniej. Rozrzut punktów dla Gentoo wydaje się największy, co sugeruje większą wariancję w tej grupie. Chinstrap ma najmniejszy rozrzut, a jego punkty są najbliżej średniej, co wskazuje na najniższą wariancję. Adelie ma umiarkowane rozproszenie danych.
+
+Ponieważ nie mamy spełnionego założenia o rozkładzie normalnym, to do sprawdzenia założenia o stałej wariancji dla każdego gatunku  wykorzystamy test Levenea. 
+
+Jako hipotezę zerową (H0) przyjmujemy, że w każdego gatunku wariancja jest równa. Jako hipotezę alternatywną (H1) przyjmujemy, że że co najmniej jedna z wariancji różni się od pozostałych.
+
+Wykonujemy test.
+
+```{r}
+leveneTest(`Culmen Depth [mm]` ~ Species, data = gatunki_dziob)
+```
+Ponieważ wartość p-value jest większa od ustalonego poziomu istotności alfa=0.05, to nie mamy podstaw do odrzucenia hipotezy zerowej. Co za tym idzie, uznajemy, że wariancje dla wszystkich gatunków nie różnią się statystycznie. Czyli założenie o równości wariancji zostało spełnione.
+
+
+Nie wszystkie założenia potrzebne do analizy wariancji zostały spełnione. W takim razie użyjemy testu Kruskalla-Wallisa zamiast jednoczynnikowej analizy wariancji. Nie wymaga on już założenia o normalności rozkładów testowanych populacji, ani założenia o stałej wariancji pomiędzy grupami.
+
+H0: Wszystkie gatunki mają taki sam rozkład (mediana każdej z grup jest sobie równa).
+
+H1: Gatunki mają różny rozkład.
+
+```{r}
+kruskal.test(`Culmen Depth [mm]` ~ Species, data = gatunki_dziob)
+```
+
+Ponieważ wartość p-value jest mniejsza od ustalonego poziomu istotności alfa=0.05, to mamy podstawy do odrzucenia hipotezy zerowej. Co za tym idzie, uznajemy, że gatunki mają różny rozkład.  W takim razie przynajmniej jeden z tych gatunków różni się od pozostałych pod względem głębokości dzioba.
+
+Do analizy post-hoc w tym wypadku używamy tzw. testu Dunna.
+
+
+
+```{r, message=FALSE, warning=FALSE}
+dunnTest(`Culmen Depth [mm]` ~ Species, data = gatunki_dziob, method="bonferroni")
+```
+
+Dla Adelie - Chinstrap Z-score jest bliskie 0. W takim razie nie ma istotnej różnicy między tymi gatunkami jeśli chodzi o głębokość dzioba.
+
+Dla Adelie - Gentoo oraz Chinstrap - Gentoo Z-score jest dalekie od 0.Zarówno nieskorygowane, jak i skorygowane p-value są mniejsze niż założony poziom istotności alpha=0.05. W takim razie jest istota różnica między tymi gatunkami jeśli chodzi o głębokość dzioba. W takim razie Gentoo ma inną głębokość dzioba niż pozostałe dwa gatunki.
+
+```{r}
+table(penguins$Species)
+```
+
+Jak widać, liczebność gatunku Chinstrap w badaniu jest dużo mniejsza niż liczebność pingwinów z pozostałych gatunków. Mogło to wpłynąć na precyzję wyników dla gatunku Chinstrap. 
+
+
+
+Zbadamy, czy dany pingwin jest gatunku Adelie. Dodajemy kolumnę z wartościami: 1 - jeśli Adelie, 0 - jeśli nie Adelie.
+
+```{R}
+penguins$Species_binary <- ifelse(penguins$Species == "Adelie", 1, 0)
+table(penguins$Species_binary)
+```
+Dzielimy dane:
+```{r}
+# Ustawienie ziarna losowości dla powtarzalności wyników
+set.seed(123)
+
+# Liczba wierszy
+n <- nrow(penguins)
+
+# Indeksy do podziału
+train_index <- sample(1:n, size = 0.8 * n)
+
+# Tworzenie zbiorów treningowego i testowego
+train_data <- penguins[train_index, ]  # Dane treningowe (80%)
+test_data <- penguins[-train_index, ] # Dane testowe (20%)
+
+# Sprawdzenie rozmiaru zbiorów
+nrow(train_data)  # Liczba obserwacji w treningowych
+nrow(test_data)   # Liczba obserwacji w testowych
+
+```
+Dopasowujemy model regresji logistycznej na podstawie długości dzioba:
+
+```{r}
+# Dopasowanie modelu logistycznego
+model1 <- glm(Species_binary ~ `Culmen Length [mm]`, 
+             data = train_data, 
+             family = binomial)
+
+# Podsumowanie modelu
+summary(model1)
+
+```
+Współczynnik kierunkowy (przy Culmen Langth [mm]) jest ujemny, co oznacza, że im dłuższy dziób pingwina, tym mniejsze prawdopodobieństwo, że należy on do gatunku Adelie. Im krótszy dziób, tym większa szansa, że nasz pingwin to Adelie.
+
+P-value < 0.05, czyli i współczynnik kierunkowy i wyraz wolny są istotne statystycznie w modelu.
+
+AIC jest równe 72.381
+
+Null deviance: 374.931 <- wynik modelu, gdy nie ma żadnych zmiennych niezależnych (tylko wyraz wolny)
+
+Residual deviance:  68.381 <- wynik modelu po dodaniu zmiennej niezależnej (jest dużo lepiej)
+
+
+Oceniamy model na danych testowych:
+
+```{r}
+# Przewidywanie prawdopodobieństwa
+test_data$predicted_prob <- predict(model1, newdata = test_data, type = "response")
+
+# Klasyfikacja na podstawie progu 0.5
+test_data$predicted_class <- ifelse(test_data$predicted_prob > 0.5, 1, 0)
+
+# Tablica kontyngencji
+table(test_data$Species_binary, test_data$predicted_class)
+
+```
+TN = 39
+FP = 0
+FN = 4
+TP = 26
+
+4 tylko zostało źle dopasowanych
+
+
+Obliczamy dokładność:
+
+```{r}
+# Dokładność modelu
+accuracy1 <- mean(test_data$Species_binary == test_data$predicted_class)
+accuracy1
+```
+Model ma bardzo wysoką dokładność, co sugeruje, że działa dobrze.
+
+```{R}
+# Wykres zależności prawdopodobieństwa od długości dzioba
+ggplot(test_data, aes(x = `Culmen Length [mm]`, y = Species_binary)) + 
+  geom_point(aes(color = as.factor(Species_binary)), alpha = 0.5) +  # Punkty rzeczywiste
+  geom_smooth(method = "glm", method.args = list(family = "binomial"), se = FALSE, color = "hotpink") +  # Regresja logistyczna
+  labs(title = "Prawdopodobieństwo przynależności do Adelie w zależności od długości dzioba",
+       x = "Długość dzioba [mm]",
+       y = "Prawdopodobieństwo przynależności do Adelie") +
+  scale_color_manual(values = c("green", "blue")) +  # Kolor punktów
+  theme_minimal()
+```
+
+Dopasowujemy model regresji logistycznej na podstawie głębokości dzioba:
+
+```{r}
+# Dopasowanie modelu logistycznego
+model2 <- glm(Species_binary ~ `Culmen Depth [mm]`, 
+             data = train_data, 
+             family = binomial)
+
+# Podsumowanie modelu
+summary(model2)
+
+```
+
+
+Oceniamy model na danych testowych:
+
+```{r}
+# Przewidywanie prawdopodobieństwa
+test_data$predicted_prob <- predict(model2, newdata = test_data, type = "response")
+
+# Klasyfikacja na podstawie progu 0.5
+test_data$predicted_class <- ifelse(test_data$predicted_prob > 0.5, 1, 0)
+
+# Tablica kontyngencji
+table(test_data$Species_binary, test_data$predicted_class)
+
+```
+
+Obliczamy dokładność:
+
+```{r}
+# Dokładność modelu
+accuracy2 <- mean(test_data$Species_binary == test_data$predicted_class)
+accuracy2
+```
+
+
+
+Dopasowujemy model regresji logistycznej na podstawie masy i głębokości dzioba:
+
+
+
+```{r}
+# Dopasowanie modelu logistycznego
+model3 <- glm(Species_binary ~ `Culmen Depth [mm]`+`Body Mass [g]`, 
+             data = train_data, 
+             family = binomial)
+
+# Podsumowanie modelu
+summary(model3)
+
+```
+
+
+Oceniamy model na danych testowych:
+
+```{r}
+# Przewidywanie prawdopodobieństwa
+test_data$predicted_prob <- predict(model3, newdata = test_data, type = "response")
+
+# Klasyfikacja na podstawie progu 0.5
+test_data$predicted_class <- ifelse(test_data$predicted_prob > 0.5, 1, 0)
+
+# Tablica kontyngencji
+table(test_data$Species_binary, test_data$predicted_class)
+
+```
+
+Obliczamy dokładność:
+
+```{r}
+# Dokładność modelu
+accuracy3 <- mean(test_data$Species_binary == test_data$predicted_class)
+accuracy3
+```
+
+
+Dopasowujemy model regresji logistycznej na podstawie długości i głębokości dzioba:
+
+
+```{r}
+# Dopasowanie modelu logistycznego
+model4 <- glm(Species_binary ~ `Culmen Depth [mm]` + `Culmen Length [mm]`, 
+             data = train_data, 
+             family = binomial)
+
+# Podsumowanie modelu
+summary(model4)
+
+```
+
+
+Oceniamy model na danych testowych:
+
+```{r}
+# Przewidywanie prawdopodobieństwa
+test_data$predicted_prob <- predict(model4, newdata = test_data, type = "response")
+
+# Klasyfikacja na podstawie progu 0.5
+test_data$predicted_class <- ifelse(test_data$predicted_prob > 0.5, 1, 0)
+
+# Tablica kontyngencji
+table(test_data$Species_binary, test_data$predicted_class)
+
+```
+
+Obliczamy dokładność:
+
+```{r}
+# Dokładność modelu
+accuracy4 <- mean(test_data$Species_binary == test_data$predicted_class)
+accuracy4
+```
+
+
+Najlepsze modele:
+dł dzioba
+dł + głębokość dzioba
+
+```{R}
+aic_value1 <- AIC(model1)
+aic_value4 <- AIC(model4)
+
+
+tabelka <- data.frame(c("Długość dzioba", "Długość i głębokość dzioba"), c(accuracy1, accuracy4), c(aic_value1, aic_value4))
+
+# Zmieniamy nazwy wszystkich kolumn
+colnames(tabelka) <- c("Zmienne niezależne", "Dokładność", "AIC")
+tabelka
+
+```
+
+Teraz zajmiemy się regresjami.
+Ustawiamy ziarno dla powtarzalności wyników oraz dzielimy nasze dane na zbiór treningowy i testowy losowo w stosunku 80:20.
+
+```{r}
+set.seed(161803)
+```
+
+```{r}
+pingwiny <- sample(1:nrow(penguins),size=0.8*nrow(penguins))
+train <- penguins[pingwiny, ]
+test <- penguins[-pingwiny,]
+```
+
+Chcemy przewidywać długość dzioba za pomocą głębokości dzioba. W tym celu dopasujemy model regresji liniowej prostej.
+
+```{r}
+model5 <- lm(train$`Culmen Length [mm]` ~ train$`Culmen Depth [mm]`)
+model5
+```
+
+Najpierw sprawdzimy założenia.
+
+założenia:
+1. liniowa zależność
+
+2. rozkład reszt ma rozkład normalny
+
+3. zerowa średnia reszt
+
+4. niezależność reszt
+
+5. homoskedastyczność
+
+
+Założenie o liniowej zależności:
+Sprawdzamy współczynnik korelacji pearsona oraz wykres punktowy.
+H0: brak korelacji, H1:istnieje korelacja
+```{r}
+cor.test(train$'Culmen Length [mm]',train$'Culmen Depth [mm]')
+```
+P-value jest bardzo niskie i dużo niższe niż ustalony poziom istotności alfa=0.05. Skutkuje to odrzuceniem hipotezy zerowej. 
+Współczynnik korelacji Pearsona wynosi -0.2528, co wskazuje na umiarkowaną, ujemną korelację między długością a głębokością dzioba. Oznacza to, że wraz ze wzrostem długości dzioba, głębokość dzioba maleje.
+Oznacza to że istnieje słaba istotna statystycznie korelacja, a co za tym idzie, jest zależność między długością a głębokością dzioba.
+
+```{r}
+ggplot(train, aes(x=`Culmen Depth [mm]`, y=`Culmen Length [mm]`)) + 
+  geom_point() + 
+  geom_smooth(method='lm', formula=y~x, se=FALSE) + 
+  labs(
+    title="Wykres punktowy zależności między długością a głębokością dzioba",
+    x='Głębokość dzioba [mm]', 
+    y='Długość dzioba [mm]'
+  ) + 
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+Wykres punktowy potwierdza wynik testu. 
+
+Założenie o zależności liniowej między długością a głębokością dzioba uznajemy za spełnione.
+
+
+Założenie, że rozkład reszt ma rozkład normalny:
+Narysujemy histogram i przeprowadzimy test Shapiro-Wilka.
+```{r}
+ggplot(model5, aes(x=.resid)) + geom_histogram(bins=30, fill='hotpink')+ 
+  labs(title="Histogram reszt z modelu", x='Reszty', y = "Częstotliwość") + theme(plot.title = element_text(hjust = 0.5))
+```
+Podejrzewamy, że założenie o rozkładzie normalnym reszt może być spełnione, ponieważ rozkład ma kształt dzwonowaty, jest symetryczny względem średniej oraz raczej nie ma grubych ogonów.
+
+Teraz test Shapiro-Wilka.
+H0: reszty mają rozkład normalny, H1:reszty nie pochodzą z rozkładu normalnego
+```{r}
+shapiro.test(model5$residuals)
+```
+Ponieważ p-value wynosi mniej niż zakładany poziom istotności alfa=0.05, więc odrzucamy hipotezę zerową i przyjmujemy alternatywną.
+
+Założenie o rozkładzie normalnym reszt nie zostało spełnione.
+
+
+Założenie o zerowej średniej reszt:
+Aby sprawdzić to założenie, przeprowadzimy test T-studenta.
+H0: średnia reszt w populacji jest równa 0, H1: średnia reszt w populacji nie jest równa 0
+```{r}
+t.test(model5$residuals)
+```
+
+Ponieważ p-value wynosi 1, co jest zdecydowanie więcej niż przyjęty poziom istotności alfa=0.05, zatem nie mamy żadnych podstaw do odrzucenia hipotezy zerowej. Oznacza to, że nie mamy dowodów na to, że średnia reszt w populacji nie jest równa 0.
+Zatem założenie o zerowej średniej reszt uznajemy za spełnione.
+
+Założenie o niezależności reszt:
+Aby sprawdzić czy założenie zostało spełnione, przeprowadzimy test Durbina-Watsona.
+H0: brak autokorelacji reszt, H1: istnieje autokorelacja w resztach
+```{r}
+lmtest::dwtest(model5)
+```
+Ponieważ p-value wynosi więcej niż ustalony poziom istotności alfa=0.05, to nie mamy podstaw do odrzucenia hipotezy zerowej. Zatem nie mamy dowodów na to, że autokorelacja w resztach nie wynosi 0. Czyli możemy uznać, że reszty są niezależne.
+Możemy więc uznać założenie o niezależności reszt za spełnione.
+
+Założenie o homoskedastyczności:
+Aby sprawdzić założenie o homoskedastyczności narysujemy wykres zależności standaryzowanych reszt od dopasowanych wartości oraz przeprowadzimy test Breuscha-Pagana.
+Najpierw wykres.
+```{r}
+ggplot(model5, aes(.fitted, sqrt(abs(.stdresid)))) + geom_point() + stat_smooth(method='loess', formula=y~x, se=FALSE) + 
+  labs(title="Zależność pierwiastka standaryzowanych reszt od dopasowanych wartości", x='Dopasowanie wartości', y = "Pierwiastek standaryzowancyh reszt") + theme(plot.title = element_text(hjust = 0.5))
+```
+
+Punkty są całkiem równomiernie rozrzucone. Dodatkowo nie są widoczne bardzo wyraźne wzorce. Jedynie widoczny jest jeden spadek, ale wydaje się nam, że nie mamy do czynienia z heteroskedastycznością. Przeprowadźmy więc test.
+
+H0: wariancja reszt jest jest stała (nie ma heteroskedastyczności), H1: wariancja reszt nie jest stała (jest heteroskedastyczność)
+```{r}
+lmtest::bptest(model5)
+```
+
+Ponieważ p-value wynosi mniej niż ustalony poziom istotności alfa=0.05, więc mamy podstawy do odrzucenia hipotezy zerowej i przyjęcia hipotezy alternatywnej. Sugeruje to, że wariancja reszt nie jest stała, a co za tym idzie, występuje heteroskedastyczność.
+
+Zatem założenie o homoskedastyczności nie jest spełnione.
+
+
+Sprawdźmy, czy w naszym modelu występują obserwacje odstające.
+```{r}
+cooksD <- cooks.distance(model5)
+odstajace5 <- which(cooksD > 1)
+odstajace5
+```
+```{r}
+ggplot(model5, aes(.hat, .stdresid)) + geom_point(aes(size=.cooksd)) + stat_smooth(method='loess', formula=y~x, se=FALSE) + labs(title='Dźwignia a znormalizowane reszty', x='Dźwignia', y='Znormalizowane reszty', size='Odległość Cooka')+ theme(plot.title = element_text(hjust = 0.5))
+```
+
+```{R}
+odstajace55 <- train %>% mutate(cook_D = unlist(cooks.distance(model5))) %>% dplyr::filter(cook_D <= mean(cook_D))
+```
+
+Zatem nie musimy martwić się obserwacjami odstającymi.
+
+Teraz podsumujmy nasz model5.
+
+```{r}
+summary(model5)
+```
+
+Interpretujemy, że przy zwiększeniu głębokości dzioba o 1mm, długość dzioba maleje o około 0.6834mm. 
+
+Dodatkowo, odczytujemy, że nasz model wyjaśnia zaledwie około 6% wariancji. Mamy słabą zależność między długością a głębokością dzioba.
+
+Obliczmy charakterystyki liczbowe.
+```{r}
+MAE <- function(y_actual, y_predicted) {
+  return(mean(abs(y_actual - y_predicted)))
+}
+MAPE <- function(y_actual, y_predicted) {
+  return(mean(abs((y_actual - y_predicted) / y_actual)) * 100)
+}
+RMSE <- function(y_actual, y_predicted) {
+  return(sqrt(mean((y_actual - y_predicted)^2)))
+}
+```
+
+```{r, echo=FALSE}
+model_summary <- function(model, test_data, test_y){
+  model_glance <- broom::glance(model)
+  model_augment <- broom::augment(model)
+  train_mae <- mean(abs(model_augment$.resid))
+  train_mape <- mean(abs(model_augment$.resid/dplyr::pull(model_augment, var=1)))*100
+  predicted_y <- predict(model, test_data)
+  test_rmse <- sqrt(mean((test_y - predicted_y)^2))
+  test_mae <- mean(abs(test_y - predicted_y))
+  test_mape <- mean(abs((test_y - predicted_y)/test_y))*100
+  print("Wartości charakterystyk liczbowych modelu.")
+  print("------------------------------------------") 
+  cat("Treningowe R^2 wyniosło: ", model_glance$r.squared, "\n",
+  "Treningowe \"poprawione\" R^2 wyniosło: ", model_glance$adj.r.squared, "\n",
+  "Kryterium informacyjne Akaikego (AIC) wyniosło: ", model_glance$AIC, "\n",
+  "---------------------------------------------", "\n",
+  "Charakterystyki \"out-of-sample\"", "\n",
+  "Charakterystyka |   train  |   test   | \n", 
+  "RMSE wyniosło:  |", model_glance$sigma, "|", test_rmse , "|", "\n",
+  "MAE wyniosło:   |", train_mae, "|",  test_mae, "|" , "\n",
+  "MAPE wyniosło:  |", round(train_mape,2), "%|", round(test_mape,2), "%|",  "\n")
+}
+```
+
+```{r}
+model_summary(model5, test_data=test, test_y=test$`Culmen Length [mm]`)
+```
+
+Model uzyskał całkiem dobre wyniki. Różnice w błędach na zbiorach treningowym i testowym nie są rażące. 
+
+Najbardziej interesuje nas wartość RMSE testowego. Wynosi około 5.76. Oznacza to, że średnio mylimy się średnio o około 6mm w predykcji. 
+
+Czyli przykładowo, mając dziób o głębokości 18mm ile będzie wynosiła jego długość?
+
+```{r}
+55.7389-18*0.6834
+```
+Jeśli głębokość dzioba wynosi 18mm, to jego długość może wynosić 43.4377mm. 
+
+```{r}
+mean(train$`Culmen Length [mm]`)
+```
+```{r}
+43.44/mean(train$`Culmen Length [mm]`)*6
+```
+Czyli przy długości dzioba 43.44mm jest to pomyłka rzędu 5.9mm.
+
+Teraz spróbujemy przewidzieć masę pingwina.
+
+Na początek spróbujmy dopasować model przewidujący masę za pomocą gatunku.
+
+```{r}
+model1 <- lm(train$`Body Mass [g]`~train$Species)
+```
+
+Podsumujmy go.
+
+```{r}
+summary(model1)
+```
+
+Spróbujmy teraz dodać kolejną zmienną objaśniającą, np. długość skrzydła.
+
+```{r}
+model2 <- lm(train$`Body Mass [g]`~train$Species+train$`Flipper Length [mm]`)
+```
+
+Podsumujmy go.
+
+```{r}
+summary(model2)
+```
+Widzimy, że model przewidujący masę za pomocą gatunku i długości skrzydła radzi sobie lepiej niż model przewidujący masę tylko za pomocą gatunku. Spróbujmy dodać jeszcze jakąś zmienną. Spróbujmy głębokość dzioba.
+
+```{r}
+model3 <- lm(train$`Body Mass [g]`~train$Species+train$`Flipper Length [mm]`+train$`Culmen Depth [mm]`)
+```
+
+```{r}
+summary(model3)
+```
+
+Ten model radzi sobie jeszcze lepiej niż poprzednie. Spróbujmy jednak jeszcze coś dodać. Nie możemy dodać długości skrzydła, bo mielibyśmy dużą kolinearność długości dziobu z głębokością dziobu, a tego chcemy uniknąć. Spróbujmy dodać wyspę.
+
+```{r}
+model4 <- lm(train$`Body Mass [g]`~train$Species+train$`Flipper Length [mm]`+train$`Culmen Depth [mm]`+train$Island)
+```
+
+```{r}
+summary(model4)
+```
+
+Widzimy, że dodanie kolejnej zmiennej nie poprawia znacznie naszego modelu, a zmienne wynikające z wysp są statystycznie nieistotne. Zatem do dalszych analiz wybierzmy model przewidujący masę pingwina za pomocą gatunku, długości skrzydła, oraz głębokości dziobu. 
+
+Zatem spróbujemy przewidzieć masę pingwina na podstawie gatunku, głębokości dzioba oraz długości skrzydła. (nie bierzemy długości dzioba, bo wiemy że jest silna zależność między długością a szerokością dzioba) 
+W tym celu dopasujemy model regresji wielorakiej. Naszą zmienną objaśnianą będzie Body Mass, a zmiennymi objaśniającymi Species, Culmen Depth oraz Flipper Length.
+
+```{r}
+model <- lm(train$`Body Mass [g]` ~ train$Species + train$`Culmen Depth [mm]` + train$`Flipper Length [mm]`)
+```
+
+Założenia do modelu regresji wielorakiej:
+
+1 liniowa zależność między zmienną objaśnianą a zmiennymi objaśniającymi
+
+2 średnia wartość wektora reszt wynosi 0
+
+3 homoskedastyczność
+
+4 brak autokorelacji
+
+5 wielowymiarowy rozkład normalny reszt
+
+6 liniowa niezależność zmiennych objaśniających
+
+
+Najpierw zajmiemy się sprawdzeniem założeń.
+
+Założenie o liniowej zależności między zmienną objaśnianą a zmiennymi objaśniającymi:
+Zależność liniową sprawdzimy wykresami punktowymi.
+
+Na początku sprawdzimy zależność między Culmen Depth a Body Mass.
+```{r}
+ggplot(train, aes(x=`Culmen Depth [mm]`, y=`Body Mass [g]`)) + geom_point() + geom_smooth(method='lm' ,formula=y~x, se=FALSE) + 
+  labs(title="Wykres punktowy zależności między głębokością dziobu a masą pingwina", x='Głębokość dziobu [mm]', y = "Masa ciała [g]") + theme(plot.title = element_text(hjust = 0.5))
+```
+Nie mamy liniowej zależności.
+
+
+Teraz wykres zależności między Flipper Length a Body Mass.
+```{r}
+ggplot(train, aes(x=`Flipper Length [mm]`, y=`Body Mass [g]`)) + geom_point() + geom_smooth(method='lm' ,formula=y~x, se=FALSE) + 
+  labs(title="Wykres punktowy zależności między długością skrzydła a masą ciała", x='Długość skrzydła [mm]', y = "Masa ciała [g]") + theme(plot.title = element_text(hjust = 0.5))
+```
+
+W tym przypadku widzimy wyraźną liniową zależność.
+
+Ogólnie, założenia o liniowej zależności nie można uznać za spełnione.
+
+Założenie o średniej wartości wektora reszt wynoszącej 0:
+```{r}
+t.test(model$residuals)
+```
+Ponieważ średnia jest wartością bardzo zbliżoną do 0, to założenie o średniej wartości wektora reszt równej 0 uznajemy za spełnione.
+
+Założenie o homoskedastyczności:
+Aby sprawdzić to założenie, narysujemy wykres oraz przeprowadzimy test Breuscha-Pagana. 
+Na początek wykres:
+```{r}
+plot(fitted(model), resid(model),
+     xlab = "Wartości dopasowane",
+     ylab = "Reszty",
+     main = "Wykres reszt a wartości dopasowane")
+abline(h = 0, col = "red", lty = 2)
+```
+Widzimy, że punkty są raczej losowo rozrzucone wokół linii zerowej. Nie widzimy żadnego wyraźnego wzorca, więc przypuszczamy, że założenie o homoskedastyczności może być spełnione.
+
+Sprawdźmy to jeszcze testem Breuscha-Pagana.
+H0: wariancja reszt jest stała (homoskedastyczność), H1: wariancja reszt nie jest stała (heteroskedastyczność)
+```{r}
+bptest(model)
+```
+
+Ponieważ p-value wyszło większe niż ustalony poziom istotności alfa=0.05, więc nie mamy podstaw do odrzucenia hipotezy zerowej. Zatem nie mamy dowodów na to, że wariancja reszt nie jest stała. Założenie o homoskedastyczności uznajemy zatem za spełnione.
+
+Założenie o braku autokorelacji:
+Aby sprawdzić czy mamy do czynienia z autokorelacją przeprowadzimy test Durbin-Watsona.
+H0: brak autokorelacji reszt, H1: istnieje autokorelacja w resztach.
+
+```{r}
+dwtest(model)
+```
+Wartość p-value jest większa niż poziom istotności alfa=0.05, więc nie mamy podstaw do odrzucenia hipotezy zerowej, a więc nie mamy podstaw do stwierdzenia, że istnieje autokorelacja w resztach.
+Wartość DW jest w okolicach 2, więc nie ma dowodów na występowanie autokorelacji reszt.
+Zatem założenie uznajemy za spełnione.
+
+Założenie o wielowymiarowym rozkładzie normalnym reszt:
+Najpierw narysujemy histogram, następnie wykres Q-Q, a na końcu test Shapiro-Wilka.
+
+```{r}
+residuals_data <- data.frame(residuals = residuals(model))
+
+ggplot(residuals_data, aes(x = residuals)) +
+  geom_histogram(binwidth = 100, fill = "hotpink", alpha = 0.7) +
+  labs(title = "Histogram reszt", x = "Reszty", y = "Częstotliwość") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+Wykres może troche przypominać rozkład normalny. Jest całkiem symetryczny, ma kształt dzwonowaty. Aby się jednak upewnić narysujmy wykres Q-Q.
+
+```{r}
+ggplot(residuals_data, aes(sample = residuals)) +
+  stat_qq() +
+  stat_qq_line(col='hotpink') +
+  labs(title = "Wykres Q-Q reszt", x = "Teoretyczne kwantyle", y = "Empiryczne kwantyle") +
+  theme_minimal()
+```
+Punkty na wykresie są w miarę blisko linii, co sugeruje, że reszty mogą pochodzić z rozkładu normalnego. Zauważamy jednak, że mamy pewne odchylenia na początku i końcu wykresu. Mogą one sugerować lekką asymetrię. 
+
+Przeprowadźmy więc test Shapiro-Wilka.
+H0:reszty pochodzą z rozkładu normalnego, H1: reszty nie pochodzą z rozkładu normalnego
+```{r}
+residuals<-residuals(model)
+shapiro.test(residuals)
+```
+Ponieważ p-value jest większe niż poziom istotności alfa=0.05, więc nie mamy podstaw do odrzucenia hipotezy zerowej, a więc nie mamy podstaw do stwierdzenia, że reszty nie pochodzą z rozkładu normalnego. Zakładamy zatem, że reszty pochodzą z rozkładu normalnego.
+
+Założenie o wielowymiarowej normalności reszt uznajemy za spełnione.
+
+Założenie o liniowej niezależności zmiennych objaśniających:
+Wykonamy macierz korealcji, aby sprawdzić czy w naszym modelu występuje kolinearność. Do macierzy korelacji bierzemy tylko zmienne liczbowe.
+
+```{r}
+corm<-cor(train[,c(7,5,6)])
+ggcorrplot(corm, type='lower')
+```
+
+Obliczyczymy VIF dla zmiennych, aby ocenić, czy multikolinearność jest problemem.
+
+```{r}
+vif(model)
+```
+
+```{r}
+cor(train$`Culmen Depth [mm]`,train$`Flipper Length [mm]`)
+```
+Ponieważ korelacja między Culmen Depth a Flipper Lentgh wyniosła około -0.6, to oznacza, że mamy do czynienia z umiarkowaną korelacją. Raczej nie musimy się martwić o kolinearność.
+
+Założenia w większości są spełnione. Jedynie z założeniem o liniowej zależności między zmienną objaśnianą a zmiennymi objaśniającymi jest niespełnione w jednym przypadku.
+
+Sprawdźmy teraz, czy mamy jakieś obserwacje odstające w modelu.
+
+```{r}
+cooksD <- cooks.distance(model)
+odstajace1 <- which(cooksD > 1)
+odstajace1
+```
+dległość Cooka nie przekracza 1. Zobaczmy, jak to wygląda na wykresie.
+
+```{R}
+ggplot(model, aes(.hat, .stdresid)) + geom_point(aes(size=.cooksd)) + stat_smooth(method='loess', formula=y~x, se=FALSE) + labs(title='Dźwignia a znormalizowane reszty', x='Dźwignia', y='Znormalizowane reszty', size='Odległość Cooka')
+```
+
+W takim razie odległość Cooka nie przekracza 0.02.
+
+Nie musimy się martwić o wartości odstające w sensie wpływu na wyniki modelu.
+
+Podsumujmy nasz model.
+
+```{r}
+summary(model)
+```
+W pierwszej kolejności odczytujemy, ile procent wariancji wyjaśnia nasz model. Mówi o tym współczynnik R^2. W naszym przypadku odczytujemy, że wynosi około 0.8255, czyli 82.55%. Skorygowane R^2 wynosi 0.8229 czyli 82.29%, co oznacza, że nasz model nie jest przesadnie skomplikowany. Dodatkowo, bardzo niskie p-value (mniejsze od 0.05) dla statystki F sugeruje statystyczną istotność modelu.
+
+Odczytujemy, że wzrost głębokości dzioba o 1mm powoduje zwiększenie masy pingwina o 173.50g a, zwiększenie długości skrzydła o 1 mm powoduje zwiększenie masy pingwina o 25.63g.
+Dodatkowo, jeśli mamy do czynienia z ptakiem z gatunku Chinstrap, to zauważamy spadek masy pingwina o 145.09g w porównaniu do Adelie, a jeśli mamy do czynienia z ptakiem z gatunku Gentoo, to zauważamy wzrost masy pingwina o 1245.33g w porównaniu do Adelie.
+
+Obliczmy charakterystyki liczbowe. 
+```{r}
+MAE <- function(y_actual, y_predicted) {
+  return(mean(abs(y_actual - y_predicted)))
+}
+MAPE <- function(y_actual, y_predicted) {
+  return(mean(abs((y_actual - y_predicted) / y_actual)) * 100)
+}
+RMSE <- function(y_actual, y_predicted) {
+  return(sqrt(mean((y_actual - y_predicted)^2)))
+}
+```
+
+```{r, echo=FALSE}
+model_summary <- function(model, test_data, test_y){
+  model_glance <- broom::glance(model)
+  model_augment <- broom::augment(model)
+  train_mae <- mean(abs(model_augment$.resid))
+  train_mape <- mean(abs(model_augment$.resid/dplyr::pull(model_augment, var=1)))*100
+  predicted_y <- predict(model, test_data)
+  test_rmse <- sqrt(mean((test_y - predicted_y)^2))
+  test_mae <- mean(abs(test_y - predicted_y))
+  test_mape <- mean(abs((test_y - predicted_y)/test_y))*100
+  print("Wartości charakterystyk liczbowych modelu.")
+  print("------------------------------------------") 
+  cat("Treningowe R^2 wyniosło: ", model_glance$r.squared, "\n",
+  "Treningowe \"poprawione\" R^2 wyniosło: ", model_glance$adj.r.squared, "\n",
+  "Kryterium informacyjne Akaikego (AIC) wyniosło: ", model_glance$AIC, "\n",
+  "---------------------------------------------", "\n",
+  "Charakterystyki \"out-of-sample\"", "\n",
+  "Charakterystyka |   train  |   test   | \n", 
+  "RMSE wyniosło:  |", model_glance$sigma, "|", test_rmse , "|", "\n",
+  "MAE wyniosło:   |", train_mae, "|",  test_mae, "|" , "\n",
+  "MAPE wyniosło:  |", round(train_mape,2), "%|", round(test_mape,2), "%|",  "\n")
+}
+```
+
+```{r}
+model_summary(model, test_data=test, test_y=test$`Body Mass [g]`)
+```
+
+Bardzo duże błędy na danych testowych. Mylimy się o średnio 1143.473g na pingwinie. 
+
+Spróbujmy teraz przewidzieć masę pingwina mając dane, że jego głębokość dzioba wynosi 16mm, a jego długość skrzydła 200mm. Dodatkowo mamy informację, że jest on z gatunku Gentoo.
+
+```{r}
+-4346.24+173.5*16+25.63*200+1245.33
+```
+
+Zatem przewidujemy, że taki pingwin waży 4801.09g. 
+
+
+```{r}
+mean(train$`Body Mass [g]`)
+```
+
+```{r}
+4801.09/mean(train$`Body Mass [g]`)*1143.473
+```
+
+Przy masie pingwina około 4801.09g możemy się spodziewać pomyłek rzędu 1303.315g.
+
+
+Jeśli głębokość dzioba pingwina wynosi 18mm, a jego długość skrzydła wynosi 195mm i jest on z gatunku Chinstrap, to ile może ważyć?
+```{r}
+-4346.24+173.5*18+25.63*195-145.09
+```
+
+Przewidujemy, że taki pingwin może ważyć 3629.52g.
+
+```{r}
+3629.52/mean(train$`Body Mass [g]`)*1143.473
+```
+
+Przy takiej masie pingwina możemy się spodziewać pomyłek rzędu 985.278g.
+
+
+
